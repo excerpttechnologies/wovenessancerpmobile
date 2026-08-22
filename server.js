@@ -1,0 +1,47 @@
+require('dotenv').config();
+
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+
+const connectDB = require('./config/db');
+const barcodeRoutes = require('./routes/barcodeRoutes');
+const errorHandler = require('./middleware/errorHandler');
+
+const app = express();
+
+const corsOrigin = process.env.CORS_ORIGIN && process.env.CORS_ORIGIN !== '*'
+  ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
+  : true;
+
+app.use(cors({ origin: corsOrigin }));
+app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+app.get('/health', (req, res) => {
+  res.status(200).json({ ok: true, service: 'wovenessence-mobile-backend' });
+});
+
+app.use('/api/barcode', barcodeRoutes);
+
+app.use((req, res) => {
+  res.status(404).json({ error: 'Route not found.' });
+});
+
+app.use(errorHandler);
+
+const PORT = process.env.PORT || 4000;
+
+async function start() {
+  try {
+    await connectDB();
+    app.listen(PORT, () => {
+      console.log(`[server] Wovenessence mobile backend listening on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error('[server] failed to start:', err.message);
+    process.exit(1);
+  }
+}
+
+start();
