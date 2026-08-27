@@ -3,8 +3,9 @@ const mongoose = require('mongoose');
 /*
  * Connects to the SAME MongoDB database the GrooERP Retail ERP already uses.
  * MONGODB_URI must point at that exact database (same host + same db name).
- * This backend never creates a new database, never seeds data, and only
- * ever reads existing collections (grc, barcodeLabel, item).
+ * This backend never creates a new database or seeds data. It reads the
+ * existing ERP collections and writes mobile Goods Received transactions to
+ * the dedicated goodsReceived collection in this same database.
  */
 async function connectDB() {
   const uri = process.env.MONGODB_URI;

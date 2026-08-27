@@ -3,30 +3,6 @@ const fs = require('fs');
 const BarcodeLabel = require('../models/BarcodeLabel');
 const Grc = require('../models/Grc');
 const Item = require('../models/Item');
-const ProductImage = require('../models/ProductImage');
-
-/*
- * Fields that must NEVER be sent to the mobile app or shown on the
- * Product Details screen, per the "no price" requirement. Kept as an
- * explicit denylist here (in addition to only selecting safe fields
- * below) so it's obvious at a glance what is being withheld and why.
- */
-const PRICE_FIELDS = [
-  'purRate',
-  'disc',
-  'finalNet',
-  'retailPrice',
-  'disc2',
-  'offerPrice',
-  'wspPrice',
-  'dpPrice',
-  'fma',
-  'taxable',
-  'netAmount',
-  'rsp',
-  'wsp',
-  'rspOfferPercent',
-];
 
 function buildScopeFilter(query) {
   const filter = {};
@@ -49,7 +25,7 @@ function buildScopeFilter(query) {
  * that were labelled before the ERP's own numbering was generated still
  * resolve.
  *
- * Never returns price fields (see PRICE_FIELDS above).
+ * Returns the complete BarcodeLabel document, plus enriched item and GRC data.
  */
 async function getByBarcode(req, res, next) {
   try {
@@ -61,10 +37,16 @@ async function getByBarcode(req, res, next) {
     }
 
     const scopeFilter = buildScopeFilter(req.query);
+    const escapedBarcode = barcode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const barcodeRegex = new RegExp(`^\\s*${escapedBarcode}\\s*$`, 'i');
 
     const label = await BarcodeLabel.findOne({
       ...scopeFilter,
-      $or: [{ barcodeGenerated: barcode }, { oldBarcode: barcode }],
+      $or: [
+        { barcodeGenerated: barcodeRegex },
+        { oldBarcode: barcodeRegex },
+        { itemCode: barcodeRegex },
+      ],
     }).lean();
 
     if (!label) {
@@ -90,11 +72,12 @@ async function getByBarcode(req, res, next) {
     const [item, grc] = await Promise.all([itemLookup || null, grcLookup]);
 
     const responseBody = {
+      ...label,
       barcode: label.barcodeGenerated || label.oldBarcode || barcode,
       itemCode: label.itemCode || '',
       itemName: item?.name || '',
       itemDescription: item?.description || '',
-      itemImage: item?.image || '',
+      itemImage: label.imageUrl || item?.image || '',
       supplierDescription: label.supplierDescription || '',
       printDescription: label.printDescription || '',
       batchNumber: label.batchUnique || '',
@@ -107,12 +90,6 @@ async function getByBarcode(req, res, next) {
       grcNumber: grc?.grcNumber || '',
       grcDate: grc?.grcDate || null,
     };
-
-    // Defensive last-line check: strip anything that accidentally matches
-    // a known price field name, in case the response shape ever changes.
-    for (const key of PRICE_FIELDS) {
-      if (key in responseBody) delete responseBody[key];
-    }
 
     return res.status(200).json({
       item: responseBody,
@@ -130,11 +107,13 @@ async function getByBarcode(req, res, next) {
 async function getAllData(req, res, next) {
   try {
     const scopeFilter = buildScopeFilter(req.query);
+    const previewLimit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
     const [grcs, barcodeLabels, items] = await Promise.all([
-      Grc.find(scopeFilter).sort({ updatedAt: -1 }).lean(),
-      BarcodeLabel.find(scopeFilter).sort({ updatedAt: -1 }).lean(),
+      Grc.find(scopeFilter).sort({ updatedAt: -1 }).limit(previewLimit).lean(),
+      BarcodeLabel.find(scopeFilter).sort({ updatedAt: -1 }).limit(previewLimit).lean(),
       Item.find(req.query.businessId ? { businessId: String(req.query.businessId) } : {})
         .sort({ updatedAt: -1 })
+        .limit(previewLimit)
         .lean(),
     ]);
 
@@ -144,41 +123,218 @@ async function getAllData(req, res, next) {
   }
 }
 
+// async function saveProductImage(req, res, next) {
+//   let uploadedFile;
+
+//   try {
+//     console.log('\n========== PRODUCT IMAGE UPLOAD ==========');
+//     console.log('BODY:', req.body);
+//     console.log('FILE:', req.file);
+
+//     const barcodeGenerated = String(req.body.barcodeGenerated || '').trim();
+//     const itemCode = String(req.body.itemCode || '').trim();
+
+//     console.log('BARCODE RECEIVED:', JSON.stringify(barcodeGenerated));
+//     console.log('ITEM CODE RECEIVED:', JSON.stringify(itemCode));
+
+//     if (!barcodeGenerated) {
+//       return res.status(400).json({
+//         error: 'barcodeGenerated is required.',
+//       });
+//     }
+
+//     if (!req.file) {
+//       return res.status(400).json({
+//         error: 'Product image is required.',
+//       });
+//     }
+
+//     uploadedFile = req.file;
+
+//     const imageUrl =
+//       `${req.protocol}://${req.get('host')}` +
+//       `/uploads/itemsbarcodeimage/${req.file.filename}`;
+
+//     const relativeFilePath =
+//       `/uploads/itemsbarcodeimage/${req.file.filename}`;
+
+//     console.log('IMAGE URL:', imageUrl);
+//     console.log('RELATIVE FILE PATH:', relativeFilePath);
+
+//     // Escape special regex characters in barcode.
+//     const escapedBarcode = barcodeGenerated.replace(
+//       /[.*+?^${}()|[\]\\]/g,
+//       '\\$&'
+//     );
+
+//     // Exact barcode match, ignoring case and accidental whitespace.
+//     const barcodeRegex = new RegExp(
+//       `^\\s*${escapedBarcode}\\s*$`,
+//       'i'
+//     );
+
+//     const existingLabel = await BarcodeLabel.findOne({
+//       $or: [
+//         { barcodeGenerated: barcodeRegex },
+//         { oldBarcode: barcodeRegex },
+//       ],
+//     }).lean();
+
+//     console.log('EXISTING LABEL FOUND:', existingLabel);
+
+//     if (!existingLabel) {
+//       console.log('❌ NO BARCODE LABEL FOUND');
+
+//       await fs.promises.unlink(req.file.path).catch(() => undefined);
+
+//       return res.status(404).json({
+//         error: `No BarcodeLabel found for barcode: ${barcodeGenerated}`,
+//       });
+//     }
+
+//     const savedLabel = await BarcodeLabel.findByIdAndUpdate(
+//       existingLabel._id,
+//       {
+//         $set: {
+//           ...(itemCode ? { itemCode } : {}),
+//           imageUrl: imageUrl,
+//           filePath: relativeFilePath,
+//           mimeType: req.file.mimetype || 'image/jpeg',
+//           originalName: req.file.originalname || req.file.filename,
+//         },
+//       },
+//       {
+//         new: true,
+//         runValidators: true,
+//       }
+//     ).lean();
+
+//     console.log('========== SAVED LABEL ==========');
+//     console.log({
+//       id: savedLabel._id,
+//       barcodeGenerated: savedLabel.barcodeGenerated,
+//       oldBarcode: savedLabel.oldBarcode,
+//       itemCode: savedLabel.itemCode,
+//       imageUrl: savedLabel.imageUrl,
+//       filePath: savedLabel.filePath,
+//       mimeType: savedLabel.mimeType,
+//       originalName: savedLabel.originalName,
+//     });
+//     console.log('================================\n');
+
+//     return res.status(200).json({
+//       message: 'Product image submitted successfully.',
+//       image: {
+//         id: savedLabel._id,
+//         barcodeGenerated: savedLabel.barcodeGenerated,
+//         itemCode: savedLabel.itemCode,
+//         imageUrl: savedLabel.imageUrl,
+//         filePath: savedLabel.filePath,
+//         mimeType: savedLabel.mimeType,
+//         originalName: savedLabel.originalName,
+//         createdAt: savedLabel.updatedAt,
+//       },
+//     });
+//   } catch (err) {
+//     console.error('❌ PRODUCT IMAGE UPLOAD ERROR:', err);
+
+//     if (uploadedFile?.path) {
+//       await fs.promises.unlink(uploadedFile.path).catch(() => undefined);
+//     }
+
+//     return next(err);
+//   }
+// }
+
+
 async function saveProductImage(req, res, next) {
   let uploadedFile;
+
   try {
+    const barcodeLabelId = String(req.body.barcodeLabelId || '').trim();
     const barcodeGenerated = String(req.body.barcodeGenerated || '').trim();
     const itemCode = String(req.body.itemCode || '').trim();
 
-    if (!barcodeGenerated) return res.status(400).json({ error: 'barcodeGenerated is required.' });
-    if (!req.file) return res.status(400).json({ error: 'Product image is required.' });
+    if (!barcodeLabelId) {
+      return res.status(400).json({
+        error: 'barcodeLabelId is required.',
+      });
+    }
+
+    if (!mongoose.isValidObjectId(barcodeLabelId)) {
+      return res.status(400).json({
+        error: 'Invalid barcodeLabelId.',
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        error: 'Product image is required.',
+      });
+    }
+
     uploadedFile = req.file;
 
-    const imageUrl = `${req.protocol}://${req.get('host')}/uploads/itemsbarcodeimage/${req.file.filename}`;
+    const imageUrl =
+      `${req.protocol}://${req.get('host')}` +
+      `/uploads/itemsbarcodeimage/${req.file.filename}`;
 
-    const savedImage = await ProductImage.create({
-      barcodeGenerated,
-      itemCode,
-      imageUrl,
-      filePath: req.file.path,
-      mimeType: req.file.mimetype,
-      originalName: req.file.originalname || 'product-image.jpg',
-    });
+    const filePath =
+      `/uploads/itemsbarcodeimage/${req.file.filename}`;
 
-    return res.status(201).json({
+    console.log('========== IMAGE UPDATE ==========');
+    console.log('BARCODE LABEL ID:', barcodeLabelId);
+    console.log('BARCODE:', barcodeGenerated);
+    console.log('IMAGE URL:', imageUrl);
+
+    const savedLabel = await BarcodeLabel.findByIdAndUpdate(
+      barcodeLabelId,
+      {
+        $set: {
+          ...(itemCode ? { itemCode } : {}),
+          imageUrl,
+          filePath,
+          mimeType: req.file.mimetype || 'image/jpeg',
+          originalName: req.file.originalname || req.file.filename,
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      }
+    ).lean();
+
+    if (!savedLabel) {
+      await fs.promises.unlink(req.file.path).catch(() => undefined);
+
+      return res.status(404).json({
+        error: 'Barcode label record not found.',
+      });
+    }
+
+    console.log('SAVED DATABASE RECORD:', savedLabel._id);
+    console.log('================================');
+
+    return res.status(200).json({
       message: 'Product image submitted successfully.',
       image: {
-        id: savedImage._id,
-        barcodeGenerated: savedImage.barcodeGenerated,
-        itemCode: savedImage.itemCode,
-        imageUrl: savedImage.imageUrl,
-        createdAt: savedImage.createdAt,
+        id: savedLabel._id,
+        barcodeGenerated: savedLabel.barcodeGenerated,
+        itemCode: savedLabel.itemCode,
+        imageUrl: savedLabel.imageUrl,
+        filePath: savedLabel.filePath,
+        mimeType: savedLabel.mimeType,
+        originalName: savedLabel.originalName,
+        updatedAt: savedLabel.updatedAt,
       },
     });
   } catch (err) {
+    console.error('PRODUCT IMAGE ERROR:', err);
+
     if (uploadedFile?.path) {
       await fs.promises.unlink(uploadedFile.path).catch(() => undefined);
     }
+
     return next(err);
   }
 }

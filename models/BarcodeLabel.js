@@ -1,17 +1,63 @@
+// const mongoose = require('mongoose');
+
+// /*
+//  * Mirrors GrooERP[v10]/lib/barcodeLabel.js exactly - same field set, same
+//  * collection name ("barcodeLabel"). This backend is read-only against this
+//  * collection: it never inserts, updates, or deletes BarcodeLabel documents.
+//  *
+//  * The physical, scannable barcode number that gets printed on the label and
+//  * read by the Expo app's camera is the `barcodeGenerated` field (confirmed
+//  * in GrooERP[v10]/app/admin/transaction/purchase/barcode-print/[id]/page.jsx,
+//  * which feeds `row.barcodeGenerated` straight into JsBarcode/CODE128).
+//  * `oldBarcode` is the original supplier-provided barcode typed in during
+//  * entry and is kept only as a fallback lookup field.
+//  */
+// const barcodeLabelSchema = new mongoose.Schema(
+//   {
+//     grcId: { type: String, default: '' },
+//     groupId: { type: String, default: '' },
+//     oldBarcode: { type: String, default: '' },
+//     itemCode: { type: String, default: '' },
+//     batchUnique: { type: String, default: '' },
+//     billSlNo: { type: String, default: '' },
+//     seq: { type: String, default: '' },
+//     dummy: { type: String, default: '' },
+//     supplierDescription: { type: String, default: '' },
+//     qty: { type: String, default: '' },
+//     uom: { type: String, default: '' },
+//     hsn: { type: String, default: '' },
+//     purRate: { type: String, default: '' },
+//     disc: { type: String, default: '' },
+//     finalNet: { type: String, default: '' },
+//     gst: { type: String, default: '' },
+//     printDescription: { type: String, default: '' },
+//     retailPrice: { type: String, default: '' },
+//     disc2: { type: String, default: '' },
+//     offerPrice: { type: String, default: '' },
+//     wspPrice: { type: String, default: '' },
+//     dpPrice: { type: String, default: '' },
+//     fma: { type: String, default: '' },
+//     silkMark: { type: String, default: '' },
+//     barcodeGenerated: { type: String, default: '' },
+//     businessId: { type: String, default: '' },
+//     locationId: { type: String, default: '' },
+//     finYear: { type: String, default: '' },
+//   },
+//   { timestamps: true }
+// );
+
+// module.exports =
+//   mongoose.models.barcodeLabel ||
+//   mongoose.model('barcodeLabel', barcodeLabelSchema, 'barcodeLabel');
+
+
+
+
+
+
+
 const mongoose = require('mongoose');
 
-/*
- * Mirrors GrooERP[v10]/lib/barcodeLabel.js exactly - same field set, same
- * collection name ("barcodeLabel"). This backend is read-only against this
- * collection: it never inserts, updates, or deletes BarcodeLabel documents.
- *
- * The physical, scannable barcode number that gets printed on the label and
- * read by the Expo app's camera is the `barcodeGenerated` field (confirmed
- * in GrooERP[v10]/app/admin/transaction/purchase/barcode-print/[id]/page.jsx,
- * which feeds `row.barcodeGenerated` straight into JsBarcode/CODE128).
- * `oldBarcode` is the original supplier-provided barcode typed in during
- * entry and is kept only as a fallback lookup field.
- */
 const barcodeLabelSchema = new mongoose.Schema(
   {
     grcId: { type: String, default: '' },
@@ -42,10 +88,17 @@ const barcodeLabelSchema = new mongoose.Schema(
     businessId: { type: String, default: '' },
     locationId: { type: String, default: '' },
     finYear: { type: String, default: '' },
+
+    // image uploaded from mobile app after barcode scan
+    imageUrl: { type: String, default: '' },
+    filePath: { type: String, default: '' },
+    mimeType: { type: String, default: 'image/jpeg' },
+    originalName: { type: String, default: 'product-image.jpg' },
   },
   { timestamps: true }
 );
 
+// collection pinned lowercase, same reasoning as lib/grc.js
 module.exports =
   mongoose.models.barcodeLabel ||
   mongoose.model('barcodeLabel', barcodeLabelSchema, 'barcodeLabel');

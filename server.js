@@ -6,6 +6,8 @@ const path = require('path');
 
 const connectDB = require('./config/db');
 const barcodeRoutes = require('./routes/barcodeRoutes');
+const apiKeyAuth = require('./middleware/apiKeyAuth');
+const { createTransporter } = require('./controllers/transporterController');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
@@ -23,6 +25,7 @@ app.get('/health', (req, res) => {
 });
 
 app.use('/api/barcode', barcodeRoutes);
+app.post('/api/transporter', apiKeyAuth, createTransporter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found.' });

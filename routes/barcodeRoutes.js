@@ -4,6 +4,8 @@ const multer = require('multer');
 const path = require('path');
 const apiKeyAuth = require('../middleware/apiKeyAuth');
 const { getAllData, getByBarcode, saveProductImage } = require('../controllers/barcodeController');
+const { createGoodsReceived } = require('../controllers/goodsReceivedController');
+const { createTransporter } = require('../controllers/transporterController');
 
 const router = express.Router();
 const uploadDirectory = path.join(__dirname, '..', 'uploads', 'itemsbarcodeimage');
@@ -23,8 +25,29 @@ const upload = multer({
 	limits: { fileSize: 8 * 1024 * 1024 },
 });
 
+const deliveryDocumentDirectory = path.join(__dirname, '..', 'uploads', 'deliverydocuments');
+fs.mkdirSync(deliveryDocumentDirectory, { recursive: true });
+const deliveryUpload = multer({
+	storage: multer.diskStorage({
+		destination: deliveryDocumentDirectory,
+		filename: (req, file, callback) => {
+			const extension = path.extname(file.originalname).toLowerCase() || '.bin';
+			callback(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${extension}`);
+		},
+	}),
+	fileFilter: (req, file, callback) => callback(null, file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf'),
+	limits: { fileSize: 10 * 1024 * 1024 },
+});
+
 router.get('/data', apiKeyAuth, getAllData);
 router.post('/image', apiKeyAuth, upload.single('image'), saveProductImage);
+router.post('/goods-received/document', apiKeyAuth, deliveryUpload.single('document'), (req, res) => {
+	if (!req.file) return res.status(400).json({ error: 'A PDF or image document is required.' });
+	return res.status(201).json({ document: `/uploads/deliverydocuments/${req.file.filename}` });
+});
+router.post('/goods-received', apiKeyAuth, createGoodsReceived);
+router.post('/transporter', apiKeyAuth, createTransporter);
+router.post('/transporters', apiKeyAuth, createTransporter);
 
 // GET /api/barcode/:barcode
 router.get('/:barcode', apiKeyAuth, getByBarcode);
