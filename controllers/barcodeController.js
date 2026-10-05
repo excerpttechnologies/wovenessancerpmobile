@@ -31,23 +31,54 @@ async function getByBarcode(req, res, next) {
   try {
     const raw = req.params.barcode;
     const barcode = typeof raw === 'string' ? raw.trim() : '';
+    /* what the phone actually sent - JSON.stringify shows hidden characters
+       (scanner prefixes, odd spaces) that would stop a match */
+    console.log('[scan]', JSON.stringify(barcode), JSON.stringify(req.query));
 
     if (!barcode) {
       return res.status(400).json({ error: 'A barcode value is required.' });
     }
 
     const scopeFilter = buildScopeFilter(req.query);
-    const escapedBarcode = barcode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const barcodeRegex = new RegExp(`^\\s*${escapedBarcode}\\s*$`, 'i');
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    const label = await BarcodeLabel.findOne({
-      ...scopeFilter,
-      $or: [
-        { barcodeGenerated: barcodeRegex },
-        { oldBarcode: barcodeRegex },
-        { itemCode: barcodeRegex },
-      ],
-    }).lean();
+    /* ONE VALUE, TWO SPELLINGS. The ERP stores a composed barcode with
+       spaces round the stars - "G537 * 05198 * 1 * 1" - but the label's
+       bars encode it WITHOUT them - "G537*05198*1*1" (ERP
+       lib/barcodeValue.js canonicalBarcodeValue). An exact match therefore
+       found nothing for any label printed that way. The scanned value is
+       split on '*' and re-joined with optional spaces, so either spelling
+       matches the other. */
+    const parts = barcode.split('*').map((p) => p.trim()).filter(Boolean);
+    const barcodeRegex = new RegExp(
+      `^\\s*${parts.map(escape).join('\\s*\\*\\s*')}\\s*$`,
+      'i'
+    );
+
+    /* Read through the raw collection: the mobile schema is a subset of the
+       ERP's and does not declare barcodeNo / status. */
+    const labels = BarcodeLabel.collection;
+
+    /* The label itself first - its composed value, its own unit number
+       (barcodeNo, "9A2317" - what the ERP's POS scans), or its old barcode.
+       Of several matches, an in-stock unit wins. Only when nothing answers
+       does the item-code fallback run, since one item code is shared by
+       many units. */
+    const byLabel = await labels
+      .find({
+        ...scopeFilter,
+        $or: [
+          { barcodeGenerated: barcodeRegex },
+          { barcodeNo: barcodeRegex },
+          { oldBarcode: barcodeRegex },
+        ],
+      })
+      .limit(20)
+      .toArray();
+    const label =
+      byLabel.find((r) => r.status === 'IN_STOCK') ||
+      byLabel[0] ||
+      (await labels.findOne({ ...scopeFilter, itemCode: barcodeRegex }));
 
     if (!label) {
       return res.status(404).json({ error: 'No item found for this barcode.' });
