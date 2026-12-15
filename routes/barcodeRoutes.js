@@ -3,7 +3,14 @@ const fs = require('fs');
 const multer = require('multer');
 const path = require('path');
 const apiKeyAuth = require('../middleware/apiKeyAuth');
-const { getAllData, getByBarcode, saveProductImage } = require('../controllers/barcodeController');
+const {
+	getAllData,
+	getByBarcode,
+	saveProductImage,
+	addProductImage,
+	setPrimaryProductImage,
+	deleteProductImage,
+} = require('../controllers/barcodeController');
 const { createGoodsReceived } = require('../controllers/goodsReceivedController');
 const { createTransporter } = require('../controllers/transporterController');
 
@@ -41,6 +48,10 @@ const deliveryUpload = multer({
 
 router.get('/data', apiKeyAuth, getAllData);
 router.post('/image', apiKeyAuth, upload.single('image'), saveProductImage);
+// multiple product images, one primary (15-12-2026)
+router.post('/images', apiKeyAuth, upload.single('image'), addProductImage);
+router.post('/images/primary', apiKeyAuth, setPrimaryProductImage);
+router.post('/images/delete', apiKeyAuth, deleteProductImage);
 router.post('/goods-received/document', apiKeyAuth, deliveryUpload.single('document'), (req, res) => {
 	if (!req.file) return res.status(400).json({ error: 'A PDF or image document is required.' });
 	return res.status(201).json({ document: `/uploads/deliverydocuments/${req.file.filename}` });

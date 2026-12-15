@@ -85,6 +85,8 @@ const barcodeLabelSchema = new mongoose.Schema(
     fma: { type: String, default: '' },
     silkMark: { type: String, default: '' },
     barcodeGenerated: { type: String, default: '' },
+    // unit's own barcode number (e.g. "12A1000") - printed in the label's barcode
+    barcodeNo: { type: String, default: '' },
     businessId: { type: String, default: '' },
     locationId: { type: String, default: '' },
     finYear: { type: String, default: '' },
@@ -94,6 +96,25 @@ const barcodeLabelSchema = new mongoose.Schema(
     filePath: { type: String, default: '' },
     mimeType: { type: String, default: 'image/jpeg' },
     originalName: { type: String, default: 'product-image.jpg' },
+
+    // All product photos from the mobile app (max 5, 15-12-2026). The
+    // PRIMARY one is also copied into imageUrl / filePath above, which the
+    // ERP and e-commerce read - so they keep working unchanged.
+    images: {
+      type: [
+        new mongoose.Schema(
+          {
+            imageUrl: { type: String, default: '' },
+            filePath: { type: String, default: '' },
+            mimeType: { type: String, default: 'image/jpeg' },
+            originalName: { type: String, default: '' },
+            uploadedAt: { type: Date, default: Date.now },
+          },
+          { _id: true }
+        ),
+      ],
+      default: undefined,
+    },
   },
   { timestamps: true }
 );

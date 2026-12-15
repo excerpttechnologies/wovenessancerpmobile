@@ -31,54 +31,33 @@ async function getByBarcode(req, res, next) {
   try {
     const raw = req.params.barcode;
     const barcode = typeof raw === 'string' ? raw.trim() : '';
-    /* what the phone actually sent - JSON.stringify shows hidden characters
-       (scanner prefixes, odd spaces) that would stop a match */
-    console.log('[scan]', JSON.stringify(barcode), JSON.stringify(req.query));
 
     if (!barcode) {
       return res.status(400).json({ error: 'A barcode value is required.' });
     }
 
     const scopeFilter = buildScopeFilter(req.query);
-    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-    /* ONE VALUE, TWO SPELLINGS. The ERP stores a composed barcode with
-       spaces round the stars - "G537 * 05198 * 1 * 1" - but the label's
-       bars encode it WITHOUT them - "G537*05198*1*1" (ERP
-       lib/barcodeValue.js canonicalBarcodeValue). An exact match therefore
-       found nothing for any label printed that way. The scanned value is
-       split on '*' and re-joined with optional spaces, so either spelling
-       matches the other. */
-    const parts = barcode.split('*').map((p) => p.trim()).filter(Boolean);
-    const barcodeRegex = new RegExp(
-      `^\\s*${parts.map(escape).join('\\s*\\*\\s*')}\\s*$`,
+    const escapedBarcode = barcode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const barcodeRegex = new RegExp(`^\\s*${escapedBarcode}\\s*$`, 'i');
+    // The ERP stores the composed reference with spaces ("G1339 * 05395 * 1 * 34")
+    // but prints it without ("G1339*05395*1*34"): allow any spaces around '*'.
+    const composedRegex = new RegExp(
+      `^\\s*${escapedBarcode.replace(/\s*\\\*\s*/g, '\\s*\\*\\s*')}\\s*$`,
       'i'
     );
 
-    /* Read through the raw collection: the mobile schema is a subset of the
-       ERP's and does not declare barcodeNo / status. */
-    const labels = BarcodeLabel.collection;
-
-    /* The label itself first - its composed value, its own unit number
-       (barcodeNo, "9A2317" - what the ERP's POS scans), or its old barcode.
-       Of several matches, an in-stock unit wins. Only when nothing answers
-       does the item-code fallback run, since one item code is shared by
-       many units. */
-    const byLabel = await labels
-      .find({
-        ...scopeFilter,
-        $or: [
-          { barcodeGenerated: barcodeRegex },
-          { barcodeNo: barcodeRegex },
-          { oldBarcode: barcodeRegex },
-        ],
-      })
-      .limit(20)
-      .toArray();
-    const label =
-      byLabel.find((r) => r.status === 'IN_STOCK') ||
-      byLabel[0] ||
-      (await labels.findOne({ ...scopeFilter, itemCode: barcodeRegex }));
+    // barcodeNo is the unit's own number (e.g. "12A1000") - what new ERP
+    // labels encode in the barcode (15-12-2026).
+    const label = await BarcodeLabel.findOne({
+      ...scopeFilter,
+      $or: [
+        { barcodeNo: barcodeRegex },
+        { barcodeGenerated: barcodeRegex },
+        { barcodeGenerated: composedRegex },
+        { oldBarcode: barcodeRegex },
+        { itemCode: barcodeRegex },
+      ],
+    }).lean();
 
     if (!label) {
       return res.status(404).json({ error: 'No item found for this barcode.' });
@@ -104,7 +83,7 @@ async function getByBarcode(req, res, next) {
 
     const responseBody = {
       ...label,
-      barcode: label.barcodeGenerated || label.oldBarcode || barcode,
+      barcode: label.barcodeNo || label.barcodeGenerated || label.oldBarcode || barcode,
       itemCode: label.itemCode || '',
       itemName: item?.name || '',
       itemDescription: item?.description || '',
@@ -120,6 +99,8 @@ async function getByBarcode(req, res, next) {
       silkMark: label.silkMark || '',
       grcNumber: grc?.grcNumber || '',
       grcDate: grc?.grcDate || null,
+      // all product photos + which one is primary (15-12-2026)
+      ...imagesPayload(label),
     };
 
     return res.status(200).json({
@@ -370,4 +351,215 @@ async function saveProductImage(req, res, next) {
   }
 }
 
-module.exports = { getAllData, getByBarcode, saveProductImage };
+/* ------------------------------------------------------------------------
+ * Multiple product images (user, 15-12-2026)
+ *
+ * Up to MAX_PRODUCT_IMAGES photos per barcode, kept in barcodeLabel.images.
+ * The PRIMARY photo is also copied into barcodeLabel.imageUrl / filePath /
+ * mimeType / originalName - the fields the ERP and e-commerce already read -
+ * so they keep showing the primary image with no change on their side.
+ * A label that only has the old single imageUrl is shown as a one-image
+ * list, and is turned into a real list on its first write.
+ * Removing an image only takes it off the list; the file stays on disk
+ * because ERP / e-commerce may still point at it.
+ * --------------------------------------------------------------------- */
+const MAX_PRODUCT_IMAGES = 5;
+const LEGACY_IMAGE_ID = 'legacy';
+
+function imageListOf(label) {
+  const list = Array.isArray(label?.images) ? label.images.filter((img) => img && img.imageUrl) : [];
+  if (!list.length && label?.imageUrl) {
+    return [{
+      _id: LEGACY_IMAGE_ID,
+      imageUrl: label.imageUrl,
+      filePath: label.filePath || '',
+      mimeType: label.mimeType || 'image/jpeg',
+      originalName: label.originalName || '',
+      uploadedAt: label.updatedAt || null,
+    }];
+  }
+  return list;
+}
+
+function imagesPayload(label) {
+  const primaryUrl = label?.imageUrl || '';
+  return {
+    images: imageListOf(label).map((img) => ({
+      id: String(img._id),
+      imageUrl: img.imageUrl,
+      filePath: img.filePath || '',
+      isPrimary: Boolean(primaryUrl) && img.imageUrl === primaryUrl,
+      uploadedAt: img.uploadedAt || null,
+    })),
+    primaryImageUrl: primaryUrl,
+    maxImages: MAX_PRODUCT_IMAGES,
+  };
+}
+
+const primaryFields = (img) => ({
+  imageUrl: img?.imageUrl || '',
+  filePath: img?.filePath || '',
+  mimeType: img?.mimeType || 'image/jpeg',
+  originalName: img?.originalName || '',
+});
+
+/* Load the label; if it still has only the old single imageUrl, store that
+   as the first entry of images so it gets a real id. */
+async function loadLabelWithImages(barcodeLabelId) {
+  const label = await BarcodeLabel.findById(barcodeLabelId).lean();
+  if (!label) return null;
+  const hasList = Array.isArray(label.images) && label.images.some((img) => img && img.imageUrl);
+  if (hasList || !label.imageUrl) return label;
+  return BarcodeLabel.findByIdAndUpdate(
+    barcodeLabelId,
+    {
+      $set: {
+        images: [{
+          _id: new mongoose.Types.ObjectId(),
+          ...primaryFields(label),
+          uploadedAt: label.updatedAt || new Date(),
+        }],
+      },
+    },
+    { new: true }
+  ).lean();
+}
+
+function findImage(label, imageId) {
+  const list = imageListOf(label);
+  if (imageId === LEGACY_IMAGE_ID) return list.find((img) => img.imageUrl === label.imageUrl) || null;
+  return list.find((img) => String(img._id) === imageId) || null;
+}
+
+function readLabelAndImageIds(req, res) {
+  const barcodeLabelId = String(req.body?.barcodeLabelId || '').trim();
+  const imageId = String(req.body?.imageId || '').trim();
+  if (!barcodeLabelId || !mongoose.isValidObjectId(barcodeLabelId)) {
+    res.status(400).json({ error: 'A valid barcodeLabelId is required.' });
+    return null;
+  }
+  if (!imageId) {
+    res.status(400).json({ error: 'imageId is required.' });
+    return null;
+  }
+  return { barcodeLabelId, imageId };
+}
+
+/* POST /api/barcode/images  (multipart: image, barcodeLabelId, itemCode?, makePrimary?)
+   Adds ONE photo to the barcode's list. The app sends several photos one
+   after another. makePrimary "true" (or no primary yet) makes it primary. */
+async function addProductImage(req, res, next) {
+  const removeUpload = () => (req.file?.path ? fs.promises.unlink(req.file.path).catch(() => undefined) : undefined);
+  try {
+    const barcodeLabelId = String(req.body.barcodeLabelId || '').trim();
+    const itemCode = String(req.body.itemCode || '').trim();
+    const makePrimary = String(req.body.makePrimary || '').toLowerCase() === 'true';
+
+    if (!barcodeLabelId || !mongoose.isValidObjectId(barcodeLabelId)) {
+      await removeUpload();
+      return res.status(400).json({ error: 'A valid barcodeLabelId is required.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Product image is required.' });
+    }
+
+    const label = await loadLabelWithImages(barcodeLabelId);
+    if (!label) {
+      await removeUpload();
+      return res.status(404).json({ error: 'Barcode label record not found.' });
+    }
+    if (imageListOf(label).length >= MAX_PRODUCT_IMAGES) {
+      await removeUpload();
+      return res.status(400).json({ error: `Only ${MAX_PRODUCT_IMAGES} images are allowed per product. Remove one first.` });
+    }
+
+    const filePath = `/uploads/itemsbarcodeimage/${req.file.filename}`;
+    const image = {
+      _id: new mongoose.Types.ObjectId(),
+      imageUrl: `${req.protocol}://${req.get('host')}${filePath}`,
+      filePath,
+      mimeType: req.file.mimetype || 'image/jpeg',
+      originalName: req.file.originalname || req.file.filename,
+      uploadedAt: new Date(),
+    };
+
+    const setPrimary = makePrimary || !label.imageUrl;
+    /* the size guard keeps two quick uploads from going past the limit */
+    const saved = await BarcodeLabel.findOneAndUpdate(
+      { _id: barcodeLabelId, [`images.${MAX_PRODUCT_IMAGES - 1}`]: { $exists: false } },
+      {
+        $push: { images: image },
+        $set: {
+          ...(itemCode ? { itemCode } : {}),
+          ...(setPrimary ? primaryFields(image) : {}),
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (!saved) {
+      await removeUpload();
+      return res.status(400).json({ error: `Only ${MAX_PRODUCT_IMAGES} images are allowed per product. Remove one first.` });
+    }
+
+    return res.status(200).json({ message: 'Product image saved.', addedImageId: String(image._id), ...imagesPayload(saved) });
+  } catch (err) {
+    await removeUpload();
+    return next(err);
+  }
+}
+
+/* POST /api/barcode/images/primary  { barcodeLabelId, imageId } */
+async function setPrimaryProductImage(req, res, next) {
+  try {
+    const ids = readLabelAndImageIds(req, res);
+    if (!ids) return undefined;
+    const label = await loadLabelWithImages(ids.barcodeLabelId);
+    if (!label) return res.status(404).json({ error: 'Barcode label record not found.' });
+    const image = findImage(label, ids.imageId);
+    if (!image) return res.status(404).json({ error: 'Image not found on this product.' });
+
+    const saved = await BarcodeLabel.findByIdAndUpdate(
+      ids.barcodeLabelId,
+      { $set: primaryFields(image) },
+      { new: true }
+    ).lean();
+    return res.status(200).json({ message: 'Primary image updated.', ...imagesPayload(saved) });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+/* POST /api/barcode/images/delete  { barcodeLabelId, imageId }
+   Takes the photo off the list. When it was the primary, the next photo
+   becomes primary; with none left the primary fields are cleared. */
+async function deleteProductImage(req, res, next) {
+  try {
+    const ids = readLabelAndImageIds(req, res);
+    if (!ids) return undefined;
+    const label = await loadLabelWithImages(ids.barcodeLabelId);
+    if (!label) return res.status(404).json({ error: 'Barcode label record not found.' });
+    const image = findImage(label, ids.imageId);
+    if (!image) return res.status(404).json({ error: 'Image not found on this product.' });
+
+    const remaining = imageListOf(label).filter((img) => String(img._id) !== String(image._id));
+    const wasPrimary = image.imageUrl === label.imageUrl;
+    const update = { $pull: { images: { _id: image._id } } };
+    if (wasPrimary) update.$set = primaryFields(remaining[0] || null);
+
+    const saved = await BarcodeLabel.findByIdAndUpdate(ids.barcodeLabelId, update, { new: true }).lean();
+    return res.status(200).json({ message: 'Image removed.', ...imagesPayload(saved) });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+module.exports = {
+  getAllData,
+  getByBarcode,
+  saveProductImage,
+  addProductImage,
+  setPrimaryProductImage,
+  deleteProductImage,
+  imagesPayload,
+};
