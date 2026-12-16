@@ -11,6 +11,9 @@ const { createTransporter } = require('./controllers/transporterController');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
+// Behind the HTTPS reverse proxy: honour X-Forwarded-Proto so saved image
+// URLs use https:// (release APKs block http:// images). 16-12-2026
+app.set('trust proxy', true);
 
 const corsOrigin = process.env.CORS_ORIGIN && process.env.CORS_ORIGIN !== '*'
   ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
