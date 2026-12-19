@@ -115,6 +115,29 @@ const barcodeLabelSchema = new mongoose.Schema(
       ],
       default: undefined,
     },
+
+    // E-COM IMAGES (19-12-2026) - photos from the app's E-com Login, for the
+    // e-commerce project. Up to 6 per barcode, NEVER replaced or deleted by
+    // the app, and kept apart from `images` above (the staff photo, which
+    // is replaced) - so neither flow touches the other's photos.
+    ecomImages: {
+      type: [
+        new mongoose.Schema(
+          {
+            imageUrl: { type: String, default: '' },
+            filePath: { type: String, default: '' },
+            mimeType: { type: String, default: 'image/jpeg' },
+            originalName: { type: String, default: '' },
+            uploadedAt: { type: Date, default: Date.now },
+            source: { type: String, default: 'ecom' },
+            uploadedById: { type: String, default: '' },
+            uploadedBy: { type: String, default: '' },
+          },
+          { _id: true }
+        ),
+      ],
+      default: undefined,
+    },
   },
   { timestamps: true }
 );

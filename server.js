@@ -8,7 +8,7 @@ const connectDB = require('./config/db');
 const barcodeRoutes = require('./routes/barcodeRoutes');
 const apiKeyAuth = require('./middleware/apiKeyAuth');
 const { createTransporter } = require('./controllers/transporterController');
-const { staffLogin } = require('./controllers/authController');
+const { staffLogin, ecomLogin } = require('./controllers/authController');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
@@ -32,6 +32,8 @@ app.use('/api/barcode', barcodeRoutes);
 app.post('/api/transporter', apiKeyAuth, createTransporter);
 // Staff login - users managed in ERP Staff Management -> Barcode Scan User (16-12-2026)
 app.post('/api/auth/staff-login', apiKeyAuth, staffLogin);
+// E-com login - users managed in ERP Staff Management -> E-com Register (19-12-2026)
+app.post('/api/auth/ecom-login', apiKeyAuth, ecomLogin);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found.' });

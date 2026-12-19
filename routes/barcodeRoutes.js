@@ -10,6 +10,7 @@ const {
 	addProductImage,
 	setPrimaryProductImage,
 	deleteProductImage,
+	addEcomProductImage,
 } = require('../controllers/barcodeController');
 const { createGoodsReceived } = require('../controllers/goodsReceivedController');
 const { createTransporter } = require('../controllers/transporterController');
@@ -52,6 +53,8 @@ router.post('/image', apiKeyAuth, upload.single('image'), saveProductImage);
 router.post('/images', apiKeyAuth, upload.single('image'), addProductImage);
 router.post('/images/primary', apiKeyAuth, setPrimaryProductImage);
 router.post('/images/delete', apiKeyAuth, deleteProductImage);
+// e-com photos, up to 6, never replaced (19-12-2026)
+router.post('/ecom-images', apiKeyAuth, upload.single('image'), addEcomProductImage);
 router.post('/goods-received/document', apiKeyAuth, deliveryUpload.single('document'), (req, res) => {
 	if (!req.file) return res.status(400).json({ error: 'A PDF or image document is required.' });
 	return res.status(201).json({ document: `/uploads/deliverydocuments/${req.file.filename}` });

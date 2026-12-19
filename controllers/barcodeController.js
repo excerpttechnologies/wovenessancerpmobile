@@ -1,8 +1,58 @@
 const mongoose = require('mongoose');
 const fs = require('fs');
+const path = require('path');
 const BarcodeLabel = require('../models/BarcodeLabel');
 const Grc = require('../models/Grc');
 const Item = require('../models/Item');
+const r2 = require('../lib/r2Storage');
+
+/* ==========================================================================
+   CLOUDFLARE R2 IMAGE STORAGE (19-12-2026)
+   multer still writes the upload to uploads/itemsbarcodeimage first. It is
+   then copied to R2 under the barcode's folder (images/7A/7A1000.jpg, or
+   images/ecom/7A/7A1000_<n>.jpg for e-com) and the local copy removed.
+   If R2 is not configured or refuses the upload, the local file is kept and
+   used exactly as before - an upload never fails because of R2.
+   ========================================================================== */
+function namingBarcodeOf(label, fallback) {
+  return String(label?.barcodeNo || label?.oldBarcode || fallback || label?.itemCode || '').trim();
+}
+
+/* Image kept on the server: rename multer's random file to the barcode name
+   (12A1000.jpg, or 12A1000_<n>.jpg for e-com) - the same name R2 would use. */
+async function keepLocal(req, key) {
+  const local = {
+    filePath: `/uploads/itemsbarcodeimage/${req.file.filename}`,
+    imageUrl: `${req.protocol}://${req.get('host')}/uploads/itemsbarcodeimage/${req.file.filename}`,
+    storage: 'local',
+  };
+  if (!key) return local;
+  try {
+    const name = path.basename(key);
+    await fs.promises.rename(req.file.path, path.join(path.dirname(req.file.path), name));
+    return {
+      filePath: `/uploads/itemsbarcodeimage/${name}`,
+      imageUrl: `${req.protocol}://${req.get('host')}/uploads/itemsbarcodeimage/${name}?v=${Date.now()}`,
+      storage: 'local',
+    };
+  } catch (err) {
+    console.error('[upload] could not rename image to barcode name:', err?.message || err);
+    return local;
+  }
+}
+
+async function storeUpload(req, key) {
+  if (!key || !r2.r2Configured()) return keepLocal(req, key);
+  try {
+    const buffer = await fs.promises.readFile(req.file.path);
+    const stored = await r2.putImage(key, buffer, req.file.mimetype);
+    await fs.promises.unlink(req.file.path).catch(() => undefined);
+    return { ...stored, storage: 'r2' };
+  } catch (err) {
+    console.error('[r2] upload failed, image kept on the server instead:', err?.name || '', err?.message || err);
+    return keepLocal(req, key);
+  }
+}
 
 function buildScopeFilter(query) {
   const filter = {};
@@ -101,6 +151,8 @@ async function getByBarcode(req, res, next) {
       grcDate: grc?.grcDate || null,
       // all product photos + which one is primary (15-12-2026)
       ...imagesPayload(label),
+      // e-com photos (19-12-2026) - extra data only, staff fields unchanged
+      ...ecomImagesPayload(label),
     };
 
     return res.status(200).json({
@@ -287,12 +339,12 @@ async function saveProductImage(req, res, next) {
 
     uploadedFile = req.file;
 
-    const imageUrl =
-      `${req.protocol}://${req.get('host')}` +
-      `/uploads/itemsbarcodeimage/${req.file.filename}`;
-
-    const filePath =
-      `/uploads/itemsbarcodeimage/${req.file.filename}`;
+    /* R2: images/<prefix>/<barcode>.jpg (19-12-2026); local file if R2 fails */
+    const namingLabel = await BarcodeLabel.findById(barcodeLabelId).select('barcodeNo oldBarcode itemCode').lean();
+    const namingCode = namingBarcodeOf(namingLabel, barcodeGenerated);
+    const stored = await storeUpload(req, namingCode ? r2.staffImageKey(namingCode, req.file.mimetype) : '');
+    if (stored.storage === 'r2') uploadedFile = null;
+    const { imageUrl, filePath } = stored;
 
     console.log('========== IMAGE UPDATE ==========');
     console.log('BARCODE LABEL ID:', barcodeLabelId);
@@ -317,7 +369,7 @@ async function saveProductImage(req, res, next) {
     ).lean();
 
     if (!savedLabel) {
-      await fs.promises.unlink(req.file.path).catch(() => undefined);
+      if (uploadedFile?.path) await fs.promises.unlink(uploadedFile.path).catch(() => undefined);
 
       return res.status(404).json({
         error: 'Barcode label record not found.',
@@ -473,11 +525,14 @@ async function addProductImage(req, res, next) {
       return res.status(400).json({ error: `Only ${MAX_PRODUCT_IMAGES} images are allowed per product. Remove one first.` });
     }
 
-    const filePath = `/uploads/itemsbarcodeimage/${req.file.filename}`;
+    /* R2: images/<prefix>/<barcode>.jpg - a new staff photo overwrites it
+       (19-12-2026); the local file is kept if R2 fails */
+    const namingCode = namingBarcodeOf(label, itemCode);
+    const stored = await storeUpload(req, namingCode ? r2.staffImageKey(namingCode, req.file.mimetype) : '');
     const image = {
       _id: new mongoose.Types.ObjectId(),
-      imageUrl: `${req.protocol}://${req.get('host')}${filePath}`,
-      filePath,
+      imageUrl: stored.imageUrl,
+      filePath: stored.filePath,
       mimeType: req.file.mimetype || 'image/jpeg',
       originalName: req.file.originalname || req.file.filename,
       uploadedAt: new Date(),
@@ -554,7 +609,101 @@ async function deleteProductImage(req, res, next) {
   }
 }
 
+/* ==========================================================================
+   E-COM IMAGES (19-12-2026) - from the app's E-com Login.
+   Stored in barcodeLabel.ecomImages, marked source 'ecom', up to
+   MAX_ECOM_IMAGES per barcode. Only ever ADDED: no replace, no delete, and
+   the primary imageUrl / staff `images` are never touched.
+   ========================================================================== */
+const MAX_ECOM_IMAGES = 6;
+
+function ecomImagesPayload(label) {
+  const list = Array.isArray(label?.ecomImages) ? label.ecomImages : [];
+  return {
+    ecomImages: list.map((img) => ({
+      id: String(img._id || ''),
+      imageUrl: img.imageUrl || '',
+      filePath: img.filePath || '',
+      source: img.source || 'ecom',
+      uploadedBy: img.uploadedBy || '',
+      uploadedAt: img.uploadedAt || null,
+    })),
+    maxEcomImages: MAX_ECOM_IMAGES,
+  };
+}
+
+/* POST /api/barcode/ecom-images  (multipart: image, barcodeLabelId,
+   uploadedById?, uploadedBy?) - adds ONE e-com photo. */
+async function addEcomProductImage(req, res, next) {
+  const removeUpload = () => (req.file?.path ? fs.promises.unlink(req.file.path).catch(() => undefined) : undefined);
+  try {
+    const barcodeLabelId = String(req.body.barcodeLabelId || '').trim();
+    if (!barcodeLabelId || !mongoose.isValidObjectId(barcodeLabelId)) {
+      await removeUpload();
+      return res.status(400).json({ error: 'A valid barcodeLabelId is required.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Product image is required.' });
+    }
+
+    const label = await BarcodeLabel.findById(barcodeLabelId).select('barcodeNo oldBarcode itemCode ecomImages').lean();
+    if (!label) {
+      await removeUpload();
+      return res.status(404).json({ error: 'Barcode label record not found.' });
+    }
+    const slot = (Array.isArray(label.ecomImages) ? label.ecomImages.length : 0) + 1;
+    if (slot > MAX_ECOM_IMAGES) {
+      await removeUpload();
+      return res.status(400).json({ error: `Only ${MAX_ECOM_IMAGES} e-com images are allowed per product.` });
+    }
+
+    const image = {
+      _id: new mongoose.Types.ObjectId(),
+      imageUrl: `${req.protocol}://${req.get('host')}/uploads/itemsbarcodeimage/${req.file.filename}`,
+      filePath: `/uploads/itemsbarcodeimage/${req.file.filename}`,
+      mimeType: req.file.mimetype || 'image/jpeg',
+      originalName: req.file.originalname || req.file.filename,
+      uploadedAt: new Date(),
+      source: 'ecom',
+      uploadedById: String(req.body.uploadedById || '').slice(0, 64),
+      uploadedBy: String(req.body.uploadedBy || '').slice(0, 120),
+    };
+
+    /* RESERVE the slot first: the guard on exactly this slot means two quick
+       uploads can never get the same number (so never the same R2 file) */
+    let saved = await BarcodeLabel.findOneAndUpdate(
+      { _id: barcodeLabelId, [`ecomImages.${slot - 1}`]: { $exists: false } },
+      { $push: { ecomImages: image } },
+      { new: true }
+    ).lean();
+
+    if (!saved) {
+      await removeUpload();
+      return res.status(409).json({ error: 'Another e-com photo was saved at the same moment. Please try again.' });
+    }
+
+    /* then store the file: images/ecom/<prefix>/<barcode>_<slot>.jpg on R2
+       (19-12-2026); if R2 fails the reserved entry keeps the local file */
+    const namingCode = namingBarcodeOf(label, '');
+    const stored = await storeUpload(req, namingCode ? r2.ecomImageKey(namingCode, slot, req.file.mimetype) : '');
+    if (stored.storage === 'r2') {
+      saved = await BarcodeLabel.findOneAndUpdate(
+        { _id: barcodeLabelId, 'ecomImages._id': image._id },
+        { $set: { 'ecomImages.$.imageUrl': stored.imageUrl, 'ecomImages.$.filePath': stored.filePath } },
+        { new: true }
+      ).lean() || saved;
+    }
+
+    return res.status(200).json({ message: 'E-com image saved.', addedImageId: String(image._id), ...ecomImagesPayload(saved) });
+  } catch (err) {
+    await removeUpload();
+    return next(err);
+  }
+}
+
 module.exports = {
+  addEcomProductImage,
+  ecomImagesPayload,
   getAllData,
   getByBarcode,
   saveProductImage,
